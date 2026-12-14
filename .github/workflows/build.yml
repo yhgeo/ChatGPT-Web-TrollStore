@@ -43,7 +43,7 @@ jobs:
             -import-objc-header Sources/Bridge.h \
             -O -whole-module-optimization \
             -o ChatGPTWeb \
-            Sources/main.swift WebUIDelegate.o
+            Sources/*.swift WebUIDelegate.o
           ls -l ChatGPTWeb
           file ChatGPTWeb
 

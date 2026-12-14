@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${1:-ChatGPTWeb}"
 case "$BIN" in /*) ;; *) BIN="$ROOT/$BIN" ;; esac
 OUT="$ROOT/ChatGPTWeb.tipa"
-APP="Payload/ChatGPT.app"
+APP="Payload/ChatGPTWeb.app"
 
 rm -rf "$ROOT/build"
 mkdir -p "$ROOT/build/$APP"
