@@ -2,8 +2,9 @@
 # pack.sh <binary> —— 组装 Payload 并压成 tipa
 set -euo pipefail
 
-BIN="${1:-ChatGPTWeb}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="${1:-ChatGPTWeb}"
+case "$BIN" in /*) ;; *) BIN="$ROOT/$BIN" ;; esac
 OUT="$ROOT/ChatGPTWeb.tipa"
 APP="Payload/ChatGPT.app"
 
