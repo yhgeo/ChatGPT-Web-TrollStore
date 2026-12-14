@@ -31,7 +31,7 @@ enum WebViewFactory {
     static func makeWebView() -> WKWebView {
         let wv = WKWebView(frame: .zero, configuration: makeConfiguration())
 
-        wv.allowsBackForwardNavigationGestures = true
+        wv.allowsBackForwardNavigationGestures = false   // 侧滑交给网页（开侧栏），不是浏览器后退
         wv.allowsLinkPreview = true
 
         let sv = wv.scrollView

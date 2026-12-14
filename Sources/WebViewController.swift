@@ -1,13 +1,14 @@
 // WebViewController.swift
-// 结构：原生 UINavigationBar（44pt，毛玻璃） → 2px 进度条 → 全屏 WKWebView
+// 结构：2px 进度条 + 全屏 WKWebView。零原生控件。
 //
-// 为什么用导航栏而不是悬浮按钮：
-//   悬浮控件属于"额外图层"，既挡内容又不属于 iOS 交互惯例。原生导航栏占位后
-//   WebView 从导航栏下方开始，ChatGPT 自己的 header 能完整显示，也不会与状态栏重叠。
-//
-// 为什么 WebView 底部仍到 view.bottomAnchor：
-//   ChatGPT 的输入框是 fixed 定位，需要拿到真实的 env(safe-area-inset-bottom)（34pt）
-//   才能自己让开 home indicator。
+// 仿原生客户端的逻辑：
+//   - 顶部不留导航栏。WebView 从 safeAreaLayoutGuide.top 开始，网页拿到的
+//     env(safe-area-inset-top) 为 0，ChatGPT 自己的 header 就贴着状态栏下方排，不重叠。
+//   - 关掉 allowsBackForwardNavigationGestures。iOS 的侧滑边缘手势会抢网页自己的
+//     侧栏拖拽，客户端的侧滑是开侧栏，不是浏览器后退。
+//   - 刷新入口不做。客户端没有刷新按钮，页面失败时走错误覆盖层的「重试」。
+//   - 底部到 view.bottomAnchor，让网页拿到 env(safe-area-inset-bottom)=34，
+//     输入框自己让开 home indicator。
 
 import UIKit
 import WebKit
@@ -15,9 +16,6 @@ import WebKit
 final class WebViewController: UIViewController {
 
     private static let home = URL(string: "https://chatgpt.com/")!
-
-    private let navBar = UINavigationBar()
-    private let navItem = UINavigationItem()
 
     private let webView = WebViewFactory.makeWebView()
     private let progress = UIProgressView(progressViewStyle: .bar)
@@ -28,8 +26,6 @@ final class WebViewController: UIViewController {
     private let retryButton = UIButton(type: .system)
 
     private var progressObs: NSKeyValueObservation?
-    private var backObs: NSKeyValueObservation?
-    private var forwardObs: NSKeyValueObservation?
     private var destinations: [ObjectIdentifier: URL] = [:]
 
     // MARK: - 生命周期
@@ -37,7 +33,6 @@ final class WebViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        setupNavBar()
         setupWebView()
         setupProgress()
         setupErrorBox()
@@ -56,39 +51,6 @@ final class WebViewController: UIViewController {
         }
     }
 
-    // MARK: - 导航栏
-
-    private func setupNavBar() {
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithDefaultBackground()          // 毛玻璃 + 细分隔线
-        appearance.titleTextAttributes = [.font: UIFont.systemFont(ofSize: 17, weight: .semibold)]
-
-        navBar.standardAppearance = appearance
-        navBar.scrollEdgeAppearance = appearance
-        navBar.compactAppearance = appearance
-        navBar.translatesAutoresizingMaskIntoConstraints = false
-        navBar.items = [navItem]
-
-        navItem.title = ""                                   // 标题交给网页自己显示
-
-        let back = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"),
-                                   style: .plain, target: self, action: #selector(goBack))
-        let reload = UIBarButtonItem(image: UIImage(systemName: "arrow.clockwise"),
-                                     style: .plain, target: self, action: #selector(reloadPage))
-        let compose = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"),
-                                      style: .plain, target: self, action: #selector(newChat))
-        navItem.leftBarButtonItem = back
-        navItem.rightBarButtonItems = [compose, reload]
-
-        view.addSubview(navBar)
-
-        NSLayoutConstraint.activate([
-            navBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            navBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            navBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-        ])
-    }
-
     // MARK: - 网页
 
     private func setupWebView() {
@@ -98,7 +60,7 @@ final class WebViewController: UIViewController {
         view.addSubview(webView)
 
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: navBar.bottomAnchor),
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -113,7 +75,7 @@ final class WebViewController: UIViewController {
         view.addSubview(progress)
 
         NSLayoutConstraint.activate([
-            progress.topAnchor.constraint(equalTo: navBar.bottomAnchor),
+            progress.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             progress.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             progress.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             progress.heightAnchor.constraint(equalToConstant: 2),
@@ -154,7 +116,7 @@ final class WebViewController: UIViewController {
         view.addSubview(errorBox)
 
         NSLayoutConstraint.activate([
-            errorBox.topAnchor.constraint(equalTo: navBar.bottomAnchor),
+            errorBox.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             errorBox.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             errorBox.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             errorBox.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -179,10 +141,6 @@ final class WebViewController: UIViewController {
                 UIView.animate(withDuration: 0.1) { self.progress.alpha = 1 }
             }
         }
-        backObs = webView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
-            self?.navItem.leftBarButtonItem?.isEnabled = wv.canGoBack
-        }
-        forwardObs = webView.observe(\.canGoForward, options: [.new]) { _, _ in }
     }
 
     // MARK: - 动作
@@ -194,18 +152,9 @@ final class WebViewController: UIViewController {
         webView.load(r)
     }
 
-    @objc private func goBack() {
-        if webView.canGoBack { webView.goBack() }
-    }
-
     @objc private func reloadPage() {
         hideError()
         if webView.url == nil { load() } else { webView.reload() }
-    }
-
-    @objc private func newChat() {
-        hideError()
-        webView.load(URLRequest(url: Self.home))
     }
 
     private func showError(_ text: String) {
