@@ -1,6 +1,11 @@
 // WebViewFactory.swift
-// 来源：tt-P607/ChatGPT_Web (Apache-2.0)，按本项目需要调整注释与默认值
-// 关键点：isOpaque = true。透明 WebView 会强制每帧做图层合成，是滚动掉帧的头号原因。
+// 配置依据三处实测结论合并：
+//   tt-P607/ChatGPT_Web                        —— isOpaque / 增量渲染
+//   quangtruong2003/chatgpt-ios-wrapper v1.10.11 —— 移除 refreshControl 与强制 bounce
+//   Akuma1tko/ChatGPT-WebView                  —— viewport 注入（已移到 WebScripts）
+//
+// contentInsetAdjustmentBehavior 必须是 .never：ChatGPT 自己按 env(safe-area-inset-*) 排版，
+// WebKit 再叠一次 automatic inset 会多出一条空白并让滚动时布局抖动。
 
 import WebKit
 
@@ -8,12 +13,18 @@ enum WebViewFactory {
 
     static func makeConfiguration() -> WKWebViewConfiguration {
         let c = WKWebViewConfiguration()
-        c.websiteDataStore = .default()                       // cookie / localStorage / IndexedDB 全持久化
+        c.websiteDataStore = .default()
         c.defaultWebpagePreferences.allowsContentJavaScript = true
         c.allowsInlineMediaPlayback = true
-        c.mediaTypesRequiringUserActionForPlayback = []       // 语音模式不需要每次点播放
-        c.suppressesIncrementalRendering = false              // 增量渲染，长列表滚动更顺
+        c.mediaTypesRequiringUserActionForPlayback = []
+        c.suppressesIncrementalRendering = false
         c.preferences.isFraudulentWebsiteWarningEnabled = true
+
+        let ucc = WKUserContentController()
+        ucc.addUserScript(WebScripts.viewport)
+        ucc.addUserScript(WebScripts.touchCallout)
+        c.userContentController = ucc
+
         return c
     }
 
@@ -24,19 +35,17 @@ enum WebViewFactory {
         wv.allowsLinkPreview = true
 
         let sv = wv.scrollView
-        sv.contentInsetAdjustmentBehavior = .automatic
+        sv.contentInsetAdjustmentBehavior = .never
         sv.keyboardDismissMode = .interactive
         sv.decelerationRate = .normal
-        sv.bounces = true
-        sv.alwaysBounceVertical = true
+        sv.alwaysBounceVertical = false
+        sv.refreshControl = nil
 
-        // 不透明 + 与系统背景同色：避免 GPU 每帧混合
         wv.isOpaque = true
         wv.backgroundColor = .systemBackground
+        wv.underPageBackgroundColor = .systemBackground
         sv.backgroundColor = .systemBackground
 
-        // 不设 customUserAgent：保持与系统 Safari 同一条 WebKit 渲染管线，
-        // 服务端会按真实 iOS 版本下发兼容代码。
         return wv
     }
 }

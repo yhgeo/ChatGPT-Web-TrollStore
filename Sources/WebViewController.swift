@@ -1,6 +1,10 @@
 // WebViewController.swift
-// 全屏 WKWebView + 顶部细进度条 + 下拉刷新 + 失败覆盖层
-// 刻意不用 SwiftUI：@ObservedObject 会让 updateUIView 每帧被调用，滚动时明显掉帧。
+// 全屏 WKWebView + 顶部细进度条 + 右侧悬浮工具条 + 失败覆盖层
+//
+// 刻意不用 SwiftUI，也不做下拉刷新：
+//   - SwiftUI 的 @ObservedObject 会让 updateUIView 每帧被调用
+//   - UIRefreshControl 与 ChatGPT 的 column-reverse 时间线冲突（quangtruong2003 v1.10.11 结论）
+// 刷新改由悬浮工具条承担，位置贴右侧边缘，避开底部输入框。
 
 import UIKit
 import WebKit
@@ -17,8 +21,13 @@ final class WebViewController: UIViewController {
     private let errorLabel = UILabel()
     private let retryButton = UIButton(type: .system)
 
+    private let dock = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterial))
+    private let backButton = UIButton(type: .system)
+    private let reloadButton = UIButton(type: .system)
+    private let newChatButton = UIButton(type: .system)
+
     private var progressObs: NSKeyValueObservation?
-    private var titleObs: NSKeyValueObservation?
+    private var canBackObs: NSKeyValueObservation?
     private var destinations: [ObjectIdentifier: URL] = [:]
 
     // MARK: - 生命周期
@@ -26,11 +35,10 @@ final class WebViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-
         setupWebView()
         setupProgress()
+        setupDock()
         setupErrorBox()
-        setupRefresh()
         observe()
         load()
     }
@@ -55,7 +63,7 @@ final class WebViewController: UIViewController {
         view.addSubview(webView)
 
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -75,6 +83,46 @@ final class WebViewController: UIViewController {
             progress.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             progress.heightAnchor.constraint(equalToConstant: 2),
         ])
+    }
+
+    private func setupDock() {
+        dock.translatesAutoresizingMaskIntoConstraints = false
+        dock.layer.cornerRadius = 22
+        dock.layer.cornerCurve = .continuous
+        dock.clipsToBounds = true
+
+        let stack = UIStackView(arrangedSubviews: [backButton, reloadButton, newChatButton])
+        stack.axis = .vertical
+        stack.spacing = 4
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        configure(backButton, system: "chevron.backward", action: #selector(goBack))
+        configure(reloadButton, system: "arrow.clockwise", action: #selector(reloadPage))
+        configure(newChatButton, system: "square.and.pencil", action: #selector(newChat))
+
+        dock.contentView.addSubview(stack)
+        view.addSubview(dock)
+
+        NSLayoutConstraint.activate([
+            dock.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -6),
+            dock.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            dock.widthAnchor.constraint(equalToConstant: 44),
+
+            stack.topAnchor.constraint(equalTo: dock.contentView.topAnchor, constant: 6),
+            stack.bottomAnchor.constraint(equalTo: dock.contentView.bottomAnchor, constant: -6),
+            stack.leadingAnchor.constraint(equalTo: dock.contentView.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: dock.contentView.trailingAnchor),
+        ])
+    }
+
+    private func configure(_ button: UIButton, system: String, action: Selector) {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        button.setImage(UIImage(systemName: system, withConfiguration: cfg), for: .normal)
+        button.tintColor = .label
+        button.addTarget(self, action: action, for: .touchUpInside)
+        button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
     }
 
     private func setupErrorBox() {
@@ -101,7 +149,7 @@ final class WebViewController: UIViewController {
 
         retryButton.setTitle("重试", for: .normal)
         retryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
-        retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
+        retryButton.addTarget(self, action: #selector(reloadPage), for: .touchUpInside)
 
         stack.addArrangedSubview(icon)
         stack.addArrangedSubview(errorLabel)
@@ -111,7 +159,7 @@ final class WebViewController: UIViewController {
         view.addSubview(errorBox)
 
         NSLayoutConstraint.activate([
-            errorBox.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            errorBox.topAnchor.constraint(equalTo: view.topAnchor),
             errorBox.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             errorBox.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             errorBox.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -123,15 +171,8 @@ final class WebViewController: UIViewController {
         ])
     }
 
-    private func setupRefresh() {
-        let rc = UIRefreshControl()
-        rc.addTarget(self, action: #selector(onRefresh(_:)), for: .valueChanged)
-        webView.scrollView.refreshControl = rc
-    }
-
     private func observe() {
         progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
-            // KVO 回调在主线程；直接改 UIProgressView，不经过任何响应式框架
             let v = Float(wv.estimatedProgress)
             guard let self else { return }
             self.progress.setProgress(v, animated: true)
@@ -141,8 +182,9 @@ final class WebViewController: UIViewController {
                 UIView.animate(withDuration: 0.1) { self.progress.alpha = 1 }
             }
         }
-        titleObs = webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
-            self?.title = wv.title
+        canBackObs = webView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
+            self?.backButton.isEnabled = wv.canGoBack
+            self?.backButton.alpha = wv.canGoBack ? 1 : 0.3
         }
     }
 
@@ -150,22 +192,23 @@ final class WebViewController: UIViewController {
 
     private func load() {
         var r = URLRequest(url: Self.home)
-        // 有缓存先出缓存，下拉刷新再向服务器校验；冷启动体感最快
         r.cachePolicy = .returnCacheDataElseLoad
         r.timeoutInterval = 30
         webView.load(r)
     }
 
-    @objc private func retry() {
+    @objc private func goBack() {
+        if webView.canGoBack { webView.goBack() }
+    }
+
+    @objc private func reloadPage() {
         hideError()
         if webView.url == nil { load() } else { webView.reload() }
     }
 
-    @objc private func onRefresh(_ rc: UIRefreshControl) {
-        webView.reload()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            if rc.isRefreshing { rc.endRefreshing() }
-        }
+    @objc private func newChat() {
+        hideError()
+        webView.load(URLRequest(url: Self.home))
     }
 
     private func showError(_ text: String) {
@@ -175,6 +218,7 @@ final class WebViewController: UIViewController {
     }
 
     private func hideError() {
+        guard !errorBox.isHidden else { return }
         UIView.animate(withDuration: 0.2) {
             self.errorBox.alpha = 0
         } completion: { _ in
@@ -184,8 +228,8 @@ final class WebViewController: UIViewController {
 
     private func fail(_ error: Error) {
         let e = error as NSError
-        if e.code == NSURLErrorCancelled { return }          // 用户手势取消，不弹
-        if (e.domain == "WebKitErrorDomain" && e.code == 102) { return }  // frame load interrupted（下载/跳转）
+        if e.code == NSURLErrorCancelled { return }
+        if e.domain == "WebKitErrorDomain" && e.code == 102 { return }
         showError(e.localizedDescription)
     }
 }
@@ -198,23 +242,17 @@ extension WebViewController: WKNavigationDelegate {
         hideError()
     }
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        webView.scrollView.refreshControl?.endRefreshing()
-    }
-
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        webView.scrollView.refreshControl?.endRefreshing()
         fail(error)
     }
 
     func webView(_ webView: WKWebView,
                  didFailProvisionalNavigation navigation: WKNavigation!,
                  withError error: Error) {
-        webView.scrollView.refreshControl?.endRefreshing()
         fail(error)
     }
 
-    /// Web Content Process 被系统回收（内存压力）后，自动重载
+    /// Web Content Process 被系统回收后自动重载，避免白屏
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
@@ -242,7 +280,6 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView,
                  decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        // 非 HTML 主文档（附件、导出文件）交给系统
         if response.isForMainFrame, !response.canShowMIMEType {
             decisionHandler(.download)
             return
