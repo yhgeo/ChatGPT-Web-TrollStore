@@ -20,7 +20,18 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           swift --version
 
-      - name: Compile app binary
+      - name: Compile ObjC unit (WKUIDelegate)
+        run: |
+          set -eux
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -c \
+            -target arm64-apple-ios16.0 -isysroot "$SDK" \
+            -fobjc-arc -O2 -Wall \
+            -ISources \
+            -o WebUIDelegate.o Sources/WebUIDelegate.m
+          ls -l WebUIDelegate.o
+
+      - name: Compile Swift app binary
         run: |
           set -eux
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -29,9 +40,10 @@ jobs:
             -sdk "$SDK" \
             -swift-version 5 \
             -parse-as-library \
+            -import-objc-header Sources/Bridge.h \
             -O -whole-module-optimization \
             -o ChatGPTWeb \
-            Sources/main.swift
+            Sources/main.swift WebUIDelegate.o
           ls -l ChatGPTWeb
           file ChatGPTWeb
 

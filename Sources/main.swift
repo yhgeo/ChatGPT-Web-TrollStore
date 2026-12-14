@@ -9,7 +9,6 @@
 
 import SwiftUI
 import WebKit
-import PhotosUI
 import UniformTypeIdentifiers
 
 let kHome = URL(string: "https://chatgpt.com/")!
@@ -27,7 +26,6 @@ final class WebModel: NSObject, ObservableObject {
 
     weak var webView: WKWebView?
     private var obs: [NSKeyValueObservation] = []
-    private var pickerHandler: (([URL]?) -> Void)?
 
     func attach(_ wv: WKWebView) {
         webView = wv
@@ -113,125 +111,6 @@ extension WebModel: WKNavigationDelegate {
     }
 }
 
-extension WebModel: WKUIDelegate {
-
-    func webView(_ webView: WKWebView,
-                 runJavaScriptAlertPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping () -> Void) {
-        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "好", style: .default) { _ in completionHandler() })
-        Self.topVC()?.present(a, animated: true)
-    }
-
-    func webView(_ webView: WKWebView,
-                 runJavaScriptConfirmPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping (Bool) -> Void) {
-        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(false) })
-        a.addAction(UIAlertAction(title: "确定", style: .default) { _ in completionHandler(true) })
-        Self.topVC()?.present(a, animated: true)
-    }
-
-    func webView(_ webView: WKWebView,
-                 runJavaScriptTextInputPanelWithPrompt prompt: String,
-                 defaultText: String?,
-                 initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping (String?) -> Void) {
-        let a = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
-        a.addTextField { $0.text = defaultText }
-        a.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in completionHandler(nil) })
-        a.addAction(UIAlertAction(title: "确定", style: .default) { _ in
-            completionHandler(a.textFields?.first?.text)
-        })
-        Self.topVC()?.present(a, animated: true)
-    }
-
-    /// 网页里的 <input type=file>：先问「照片」还是「文件」
-    func webView(_ webView: WKWebView,
-                 runOpenPanelWith parameters: WKOpenPanelParameters,
-                 initiatedByFrame frame: WKFrameInfo,
-                 completionHandler: @escaping ([URL]?) -> Void) {
-        pickerHandler = completionHandler
-        let sheet = UIAlertController(title: "选择来源", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "照片图库", style: .default) { [weak self] _ in
-            self?.presentPhotos()
-        })
-        sheet.addAction(UIAlertAction(title: "文件", style: .default) { [weak self] _ in
-            self?.presentFiles()
-        })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
-            self?.finishPick(nil)
-        })
-        if let pop = sheet.popoverPresentationController, let v = Self.topVC()?.view {
-            pop.sourceView = v
-            pop.sourceRect = CGRect(x: v.bounds.midX, y: v.bounds.maxY, width: 0, height: 0)
-        }
-        Self.topVC()?.present(sheet, animated: true)
-    }
-
-    private func presentPhotos() {
-        var cfg = PHPickerConfiguration(photoLibrary: .shared())
-        cfg.selectionLimit = 1
-        cfg.filter = .any(of: [.images, .videos])
-        let p = PHPickerViewController(configuration: cfg)
-        p.delegate = self
-        Self.topVC()?.present(p, animated: true)
-    }
-
-    private func presentFiles() {
-        let p = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-        p.delegate = self
-        p.allowsMultipleSelection = false
-        Self.topVC()?.present(p, animated: true)
-    }
-
-    fileprivate func finishPick(_ urls: [URL]?) {
-        pickerHandler?(urls)
-        pickerHandler = nil
-    }
-
-    static func topVC() -> UIViewController? {
-        let scene = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive } ?? UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }.first
-        var vc = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
-        while let p = vc?.presentedViewController { vc = p }
-        return vc
-    }
-}
-
-extension WebModel: PHPickerViewControllerDelegate {
-    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-        picker.dismiss(animated: true)
-        guard let item = results.first?.itemProvider else { finishPick(nil); return }
-        let tmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(item.hasItemConformingToTypeIdentifier(UTType.movie.identifier) ? "mov" : "jpg")
-        let typeID = item.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
-            ? UTType.movie.identifier : UTType.image.identifier
-        item.loadFileRepresentation(forTypeIdentifier: typeID) { url, _ in
-            guard let url = url else {
-                DispatchQueue.main.async { self.finishPick(nil) }
-                return
-            }
-            try? FileManager.default.copyItem(at: url, to: tmp)
-            DispatchQueue.main.async { self.finishPick([tmp]) }
-        }
-    }
-}
-
-extension WebModel: UIDocumentPickerDelegate {
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        finishPick(urls)
-    }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        finishPick(nil)
-    }
-}
-
 // MARK: - WKWebView 包装
 
 struct WebViewBox: UIViewRepresentable {
@@ -249,7 +128,7 @@ struct WebViewBox: UIViewRepresentable {
 
         let wv = WKWebView(frame: .zero, configuration: cfg)
         wv.navigationDelegate = model
-        wv.uiDelegate = model
+        wv.uiDelegate = WebUIDelegate.shared()
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsLinkPreview = true
         wv.scrollView.keyboardDismissMode = .interactive
