@@ -23,6 +23,7 @@ enum WebViewFactory {
         let ucc = WKUserContentController()
         ucc.addUserScript(WebScripts.viewport)
         ucc.addUserScript(WebScripts.touchCallout)
+        ucc.addUserScript(WebScripts.modelBadge)
         c.userContentController = ucc
 
         return c

@@ -9,6 +9,9 @@
 //   - 刷新入口不做。客户端没有刷新按钮，页面失败时走错误覆盖层的「重试」。
 //   - 底部到 view.bottomAnchor，让网页拿到 env(safe-area-inset-bottom)=34，
 //     输入框自己让开 home indicator。
+//
+// 启动：黑色 splash（官方图标居中）盖住 WebView 首帧，didCommit 后淡出，
+// 避免每次冷启动看到一片白。上次会话的 URL 存 UserDefaults，下次直接恢复。
 
 import UIKit
 import WebKit
@@ -21,12 +24,18 @@ final class WebViewController: UIViewController {
     private let progress = UIProgressView(progressViewStyle: .bar)
     private let policy = NavigationPolicy()
 
+    private let splash = UIView()
+    private let splashIcon = UIImageView()
+
     private let errorBox = UIView()
     private let errorLabel = UILabel()
     private let retryButton = UIButton(type: .system)
 
     private var progressObs: NSKeyValueObservation?
     private var destinations: [ObjectIdentifier: URL] = [:]
+    private var splashGone = false
+
+    private static let lastURLKey = "cg.lastURL"
 
     // MARK: - 生命周期
 
@@ -34,6 +43,7 @@ final class WebViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         setupWebView()
+        setupSplash()
         setupProgress()
         setupErrorBox()
         observe()
@@ -128,6 +138,75 @@ final class WebViewController: UIViewController {
         ])
     }
 
+    // MARK: - 启动占位
+
+    private func setupSplash() {
+        splash.backgroundColor = .black
+        splash.translatesAutoresizingMaskIntoConstraints = false
+
+        // 官方图标本身就是黑底白花环，铺在黑底上无缝
+        if let path = Bundle.main.path(forResource: "AppIcon60x60@3x", ofType: "png"),
+           let img = UIImage(contentsOfFile: path) {
+            splashIcon.image = img
+        } else {
+            splashIcon.image = UIImage(named: "AppIcon60x60")
+        }
+        splashIcon.contentMode = .scaleAspectFit
+        splashIcon.layer.cornerRadius = 18
+        splashIcon.layer.cornerCurve = .continuous
+        splashIcon.clipsToBounds = true
+        splashIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        splash.addSubview(splashIcon)
+        view.addSubview(splash)
+
+        NSLayoutConstraint.activate([
+            splash.topAnchor.constraint(equalTo: view.topAnchor),
+            splash.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            splash.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            splash.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            splashIcon.centerXAnchor.constraint(equalTo: splash.centerXAnchor),
+            splashIcon.centerYAnchor.constraint(equalTo: splash.centerYAnchor, constant: -20),
+            splashIcon.widthAnchor.constraint(equalToConstant: 84),
+            splashIcon.heightAnchor.constraint(equalToConstant: 84),
+        ])
+    }
+
+    private func hideSplash() {
+        guard !splashGone else { return }
+        splashGone = true
+        UIView.animate(withDuration: 0.28, delay: 0.05, options: [.curveEaseOut]) {
+            self.splash.alpha = 0
+        } completion: { _ in
+            self.splash.isHidden = true
+        }
+    }
+
+    // MARK: - 会话恢复
+
+    /// 只恢复会话页与首页；登录跳转、设置页一律回首页，避免重启卡在中间态
+    private func restoreURL() -> URL {
+        guard let s = UserDefaults.standard.string(forKey: Self.lastURLKey),
+              let u = URL(string: s),
+              u.scheme == "https",
+              let h = u.host?.lowercased(),
+              h == "chatgpt.com" || h.hasSuffix(".chatgpt.com") else {
+            return Self.home
+        }
+        let p = u.path
+        if p == "/" || p.hasPrefix("/c/") || p.hasPrefix("/g/") { return u }
+        return Self.home
+    }
+
+    private func saveURL(_ url: URL?) {
+        guard let url, let h = url.host?.lowercased(),
+              h == "chatgpt.com" || h.hasSuffix(".chatgpt.com") else { return }
+        let p = url.path
+        guard p == "/" || p.hasPrefix("/c/") || p.hasPrefix("/g/") else { return }
+        UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
+    }
+
     // MARK: - 观察
 
     private func observe() {
@@ -146,7 +225,7 @@ final class WebViewController: UIViewController {
     // MARK: - 动作
 
     private func load() {
-        var r = URLRequest(url: Self.home)
+        var r = URLRequest(url: restoreURL())
         r.cachePolicy = .returnCacheDataElseLoad
         r.timeoutInterval = 30
         webView.load(r)
@@ -173,6 +252,7 @@ final class WebViewController: UIViewController {
     }
 
     private func fail(_ error: Error) {
+        hideSplash()
         let e = error as NSError
         if e.code == NSURLErrorCancelled { return }
         if e.domain == "WebKitErrorDomain" && e.code == 102 { return }
@@ -186,6 +266,16 @@ extension WebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         hideError()
+    }
+
+    /// 内容开始上屏，这时撤掉 splash 不会露出空白
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        hideSplash()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hideSplash()
+        saveURL(webView.url)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
