@@ -1,5 +1,4 @@
 #import "WebUIDelegate.h"
-#import <PhotosUI/PhotosUI.h>
 
 @implementation WebUIDelegate {
     void (^_pending)(NSArray<NSURL *> *);
@@ -110,9 +109,10 @@
 }
 
 - (void)presentPhotos {
-    PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] initWithPhotoLibrary:PHPickerConfigurationAssetRepresentationModeAutomatic];
+    PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
     cfg.selectionLimit = 1;
-    cfg.filter = PHPickerFilter.anyFilterMatchingSubfilters(@[PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter]);
+    cfg.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[ [PHPickerFilter imagesFilter],
+                                                                [PHPickerFilter videosFilter] ]];
     PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:cfg];
     p.delegate = self;
     [[self topVC] presentViewController:p animated:YES completion:nil];
