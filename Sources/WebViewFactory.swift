@@ -39,6 +39,7 @@ enum WebViewFactory {
         sv.contentInsetAdjustmentBehavior = .never
         sv.keyboardDismissMode = .interactive
         sv.decelerationRate = .normal
+        sv.bounces = true
         sv.alwaysBounceVertical = false
         sv.refreshControl = nil
 

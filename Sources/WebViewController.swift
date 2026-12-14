@@ -1,17 +1,19 @@
 // WebViewController.swift
-// 结构：2px 进度条 + 全屏 WKWebView。零原生控件。
+// 2px 进度条 + 全屏 WKWebView，零常驻原生控件。
 //
-// 仿原生客户端的逻辑：
-//   - 顶部不留导航栏。WebView 从 safeAreaLayoutGuide.top 开始，网页拿到的
-//     env(safe-area-inset-top) 为 0，ChatGPT 自己的 header 就贴着状态栏下方排，不重叠。
-//   - 关掉 allowsBackForwardNavigationGestures。iOS 的侧滑边缘手势会抢网页自己的
-//     侧栏拖拽，客户端的侧滑是开侧栏，不是浏览器后退。
-//   - 刷新入口不做。客户端没有刷新按钮，页面失败时走错误覆盖层的「重试」。
-//   - 底部到 view.bottomAnchor，让网页拿到 env(safe-area-inset-bottom)=34，
-//     输入框自己让开 home indicator。
+// 动画：
+//   - 启动：黑底 splash → didCommit 时与 WebView 交叉淡化（spring），图标轻微回弹
+//   - 错误层：从下方 10pt 浮现 + spring 曲线，不是硬切
+//   - 加载完成：一次 soft 触感
 //
-// 启动：黑色 splash（官方图标居中）盖住 WebView 首帧，didCommit 后淡出，
-// 避免每次冷启动看到一片白。上次会话的 URL 存 UserDefaults，下次直接恢复。
+// 稳定性：
+//   - didSameDocumentNavigation 里存 URL。ChatGPT 是 SPA，切会话走 pushState，
+//     只触发这个回调，不触发 didFinish —— 不接它，会话恢复只会记住第一次打开的那条。
+//   - saveURL 去重，避免每次导航都写 UserDefaults。
+//   - Web 进程被回收时先记 URL 再 reload。
+//
+// 性能：
+//   - 进度条 50ms 节流，且不用 setProgress(animated:)（每帧新建 CA 动画反而更卡）。
 
 import UIKit
 import WebKit
@@ -19,6 +21,7 @@ import WebKit
 final class WebViewController: UIViewController {
 
     private static let home = URL(string: "https://chatgpt.com/")!
+    private static let lastURLKey = "cg.lastURL"
 
     private let webView = WebViewFactory.makeWebView()
     private let progress = UIProgressView(progressViewStyle: .bar)
@@ -28,14 +31,17 @@ final class WebViewController: UIViewController {
     private let splashIcon = UIImageView()
 
     private let errorBox = UIView()
+    private let errorStack = UIStackView()
     private let errorLabel = UILabel()
     private let retryButton = UIButton(type: .system)
 
     private var progressObs: NSKeyValueObservation?
     private var destinations: [ObjectIdentifier: URL] = [:]
-    private var splashGone = false
 
-    private static let lastURLKey = "cg.lastURL"
+    private var splashGone = false
+    private var lastSavedURL: String?
+    private var lastProgressAt: CFTimeInterval = 0
+    private let haptic = UIImpactFeedbackGenerator(style: .soft)
 
     // MARK: - 生命周期
 
@@ -47,6 +53,7 @@ final class WebViewController: UIViewController {
         setupProgress()
         setupErrorBox()
         observe()
+        haptic.prepare()
         load()
     }
 
@@ -66,6 +73,7 @@ final class WebViewController: UIViewController {
     private func setupWebView() {
         webView.navigationDelegate = self
         webView.uiDelegate = WebUIDelegate.shared()
+        webView.alpha = 0                     // 等 didCommit 再浮现，和 splash 交叉
         webView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(webView)
 
@@ -98,11 +106,10 @@ final class WebViewController: UIViewController {
         errorBox.isHidden = true
         errorBox.alpha = 0
 
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.spacing = 14
-        stack.alignment = .center
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        errorStack.axis = .vertical
+        errorStack.spacing = 14
+        errorStack.alignment = .center
+        errorStack.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = UIImageView(image: UIImage(systemName: "wifi.exclamationmark"))
         icon.tintColor = .secondaryLabel
@@ -118,11 +125,11 @@ final class WebViewController: UIViewController {
         retryButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         retryButton.addTarget(self, action: #selector(reloadPage), for: .touchUpInside)
 
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(errorLabel)
-        stack.addArrangedSubview(retryButton)
+        errorStack.addArrangedSubview(icon)
+        errorStack.addArrangedSubview(errorLabel)
+        errorStack.addArrangedSubview(retryButton)
 
-        errorBox.addSubview(stack)
+        errorBox.addSubview(errorStack)
         view.addSubview(errorBox)
 
         NSLayoutConstraint.activate([
@@ -131,10 +138,10 @@ final class WebViewController: UIViewController {
             errorBox.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             errorBox.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            stack.centerXAnchor.constraint(equalTo: errorBox.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: errorBox.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: errorBox.leadingAnchor, constant: 40),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: errorBox.trailingAnchor, constant: -40),
+            errorStack.centerXAnchor.constraint(equalTo: errorBox.centerXAnchor),
+            errorStack.centerYAnchor.constraint(equalTo: errorBox.centerYAnchor),
+            errorStack.leadingAnchor.constraint(greaterThanOrEqualTo: errorBox.leadingAnchor, constant: 40),
+            errorStack.trailingAnchor.constraint(lessThanOrEqualTo: errorBox.trailingAnchor, constant: -40),
         ])
     }
 
@@ -144,7 +151,6 @@ final class WebViewController: UIViewController {
         splash.backgroundColor = .black
         splash.translatesAutoresizingMaskIntoConstraints = false
 
-        // 官方图标本身就是黑底白花环，铺在黑底上无缝
         if let path = Bundle.main.path(forResource: "AppIcon60x60@3x", ofType: "png"),
            let img = UIImage(contentsOfFile: path) {
             splashIcon.image = img
@@ -173,19 +179,31 @@ final class WebViewController: UIViewController {
         ])
     }
 
+    /// 交叉淡化：网页浮现的同时 splash 退场，图标轻微回弹
     private func hideSplash() {
         guard !splashGone else { return }
         splashGone = true
-        UIView.animate(withDuration: 0.28, delay: 0.05, options: [.curveEaseOut]) {
+
+        UIView.animate(withDuration: 0.32, delay: 0, options: [.curveEaseOut]) {
+            self.webView.alpha = 1
+        }
+
+        UIView.animate(withDuration: 0.42,
+                       delay: 0.04,
+                       usingSpringWithDamping: 0.88,
+                       initialSpringVelocity: 0.2,
+                       options: [.allowUserInteraction]) {
             self.splash.alpha = 0
+            self.splashIcon.transform = CGAffineTransform(scaleX: 1.06, y: 1.06)
         } completion: { _ in
             self.splash.isHidden = true
+            self.splashIcon.transform = .identity
+            self.haptic.impactOccurred()
         }
     }
 
     // MARK: - 会话恢复
 
-    /// 只恢复会话页与首页；登录跳转、设置页一律回首页，避免重启卡在中间态
     private func restoreURL() -> URL {
         guard let s = UserDefaults.standard.string(forKey: Self.lastURLKey),
               let u = URL(string: s),
@@ -199,25 +217,36 @@ final class WebViewController: UIViewController {
         return Self.home
     }
 
+    /// 只记会话页与首页；登录跳转、设置页一律忽略，避免重启卡在中间态
     private func saveURL(_ url: URL?) {
         guard let url, let h = url.host?.lowercased(),
               h == "chatgpt.com" || h.hasSuffix(".chatgpt.com") else { return }
         let p = url.path
         guard p == "/" || p.hasPrefix("/c/") || p.hasPrefix("/g/") else { return }
-        UserDefaults.standard.set(url.absoluteString, forKey: Self.lastURLKey)
+
+        let s = url.absoluteString
+        guard s != lastSavedURL else { return }       // 去重，别每次导航都写盘
+        lastSavedURL = s
+        UserDefaults.standard.set(s, forKey: Self.lastURLKey)
     }
 
     // MARK: - 观察
 
     private func observe() {
         progressObs = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
-            let v = Float(wv.estimatedProgress)
             guard let self else { return }
-            self.progress.setProgress(v, animated: true)
+            let v = Float(wv.estimatedProgress)
+
+            // 50ms 节流：WebKit 的 estimatedProgress 会高频触发，逐帧驱动 CA 动画反而掉帧
+            let now = CACurrentMediaTime()
+            if v < 1, now - self.lastProgressAt < 0.05 { return }
+            self.lastProgressAt = now
+
+            self.progress.setProgress(v, animated: false)
             if v >= 1 {
-                UIView.animate(withDuration: 0.25) { self.progress.alpha = 0 }
+                UIView.animate(withDuration: 0.28) { self.progress.alpha = 0 }
             } else if self.progress.alpha < 1 {
-                UIView.animate(withDuration: 0.1) { self.progress.alpha = 1 }
+                UIView.animate(withDuration: 0.12) { self.progress.alpha = 1 }
             }
         }
     }
@@ -237,17 +266,29 @@ final class WebViewController: UIViewController {
     }
 
     private func showError(_ text: String) {
+        guard errorBox.isHidden else { errorLabel.text = text; return }
         errorLabel.text = text
         errorBox.isHidden = false
-        UIView.animate(withDuration: 0.2) { self.errorBox.alpha = 1 }
+        errorBox.alpha = 0
+        errorStack.transform = CGAffineTransform(translationX: 0, y: 10)
+
+        UIView.animate(withDuration: 0.46,
+                       delay: 0,
+                       usingSpringWithDamping: 0.86,
+                       initialSpringVelocity: 0.3,
+                       options: [.allowUserInteraction]) {
+            self.errorBox.alpha = 1
+            self.errorStack.transform = .identity
+        }
     }
 
     private func hideError() {
         guard !errorBox.isHidden else { return }
-        UIView.animate(withDuration: 0.2) {
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn]) {
             self.errorBox.alpha = 0
         } completion: { _ in
             self.errorBox.isHidden = true
+            self.errorStack.transform = .identity
         }
     }
 
@@ -268,7 +309,6 @@ extension WebViewController: WKNavigationDelegate {
         hideError()
     }
 
-    /// 内容开始上屏，这时撤掉 splash 不会露出空白
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         hideSplash()
     }
@@ -276,6 +316,16 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hideSplash()
         saveURL(webView.url)
+    }
+
+    /// SPA 路由变化走这里，不走 didFinish。ChatGPT 切会话全靠它。
+    func webView(_ webView: WKWebView, didSameDocumentNavigation navigation: WKNavigation!) {
+        saveURL(webView.url)
+    }
+
+    func webView(_ webView: WKWebView,
+                 didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
+        // 登录跳转（OAuth）会走这里，不当作失败
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -288,7 +338,9 @@ extension WebViewController: WKNavigationDelegate {
         fail(error)
     }
 
+    /// Web Content Process 被系统回收：先记下当前位置再重载
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        saveURL(webView.url)
         webView.reload()
     }
 

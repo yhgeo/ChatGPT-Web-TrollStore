@@ -92,10 +92,18 @@
                                                                    message:nil
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
+    // action sheet 的 dismiss 动画没走完就 present 下一个，会报
+    // "Attempt to present ... while a presentation is in progress"，这里等 0.25s
     [sheet addAction:[UIAlertAction actionWithTitle:@"照片图库" style:UIAlertActionStyleDefault
-                                           handler:^(UIAlertAction *x) { [weakSelf presentPhotos]; }]];
+                                           handler:^(UIAlertAction *x) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [weakSelf presentPhotos]; });
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"文件" style:UIAlertActionStyleDefault
-                                           handler:^(UIAlertAction *x) { [weakSelf presentFiles]; }]];
+                                           handler:^(UIAlertAction *x) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [weakSelf presentFiles]; });
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
                                            handler:^(UIAlertAction *x) { [weakSelf finish:nil]; }]];
 
@@ -111,6 +119,7 @@
 - (void)presentPhotos {
     PHPickerConfiguration *cfg = [[PHPickerConfiguration alloc] init];
     cfg.selectionLimit = 1;
+    cfg.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCurrent;
     cfg.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[ [PHPickerFilter imagesFilter],
                                                                 [PHPickerFilter videosFilter] ]];
     PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:cfg];
